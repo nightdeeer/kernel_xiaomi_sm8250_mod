@@ -1,0 +1,101 @@
+name: Build alioth Kernel (SukiSU + KPM + SUSFS)
+
+# 红米K40 (alioth) 4.19 内核自动编译
+# 产出: SukiSU(root) + KPM(内核模块) + SUSFS(隐藏) 三合一的 AnyKernel3 刷机包
+# 注意: K40 是 4.19 内核, 不存在 GKI 版本, 此流程走的是非 GKI 自编译路线
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '目标机型 defconfig 名'
+        required: true
+        default: 'alioth'
+        type: choice
+        options:
+          - alioth
+  push:
+    paths:
+      - '.github/workflows/build_kernel.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+
+    steps:
+      - name: 检出内核源码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 释放磁盘空间
+        run: |
+          echo "清理前:"
+          df -h /
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/share/boost
+          sudo apt-get clean
+          echo "清理后:"
+          df -h /
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential git curl wget bison flex zip unzip bc cpio \
+            libssl-dev ccache python3 python-is-python3
+
+      - name: 下载 proton-clang 工具链
+        run: |
+          mkdir -p "$HOME/proton-clang"
+          cd "$HOME/proton-clang"
+          wget -q --show-progress \
+            "https://github.com/kdrag0n/proton-clang/archive/refs/tags/20210522.tar.gz" \
+            -O proton-clang.tar.gz
+          ls -lh proton-clang.tar.gz
+          tar -xzf proton-clang.tar.gz
+          rm -f proton-clang.tar.gz
+          echo "--- 工具链目录 ---"
+          ls -d "$HOME"/proton-clang/proton-clang-*/bin
+          export PATH="$HOME/proton-clang/proton-clang-20210522/bin:$PATH"
+          clang --version
+          aarch64-linux-gnu-ld --version | head -1
+          echo "--- 解压后磁盘 ---"
+          df -h /
+
+      - name: 编译内核 (AOSP + MIUI 双版本, 含 SukiSU/KPM/SUSFS)
+        run: |
+          set -o pipefail
+          bash build.sh ${{ github.event.inputs.device || 'alioth' }} ksu 2>&1 | tee build.log
+
+      - name: 显示产物
+        if: always()
+        run: |
+          echo "=== 生成的刷机包 ==="
+          ls -lh *.zip 2>/dev/null || echo "未找到 zip"
+          echo "=== 构建日志尾部 ==="
+          tail -30 build.log 2>/dev/null || true
+
+      - name: 上传刷机包
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alioth-kernel-sukisu-kpm-susfs
+          path: |
+            Kernel_MIUI_alioth_*.zip
+            Kernel_AOSP_alioth_*.zip
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: 上传构建日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 7
+          if-no-files-found: warn
